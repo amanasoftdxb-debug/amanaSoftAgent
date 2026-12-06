@@ -750,6 +750,40 @@ def test_whole_cookie_line_wins_and_its_other_cookies_reach_gemini(monkeypatch):
     assert "__Secure-1PSID" not in made["extra"]
 
 
+def test_cloudflare_goes_first_and_hands_over_when_the_free_allowance_is_used_up(monkeypatch):
+    """Cloudflare makes the picture first; when its daily allowance is used up the next account takes over."""
+    from app import imagegen
+    from app.store import get_store
+
+    used = []
+
+    async def fake_generate_with(slot, prompt):
+        used.append(slot)
+        if slot == "CF" and len(used) > 1:
+            raise imagegen.CloudflareLimited("Cloudflare daily free allowance used up (4006)")
+        return f"picture from {slot}".encode()
+
+    async def fake_status(slot):
+        return {"slot": slot, "state": "ok" if slot in ("CF", "B") else "missing"}
+
+    pool = imagegen.GeminiPool()  # a fresh pool: the shared one is replaced by a stand-in in these tests
+    monkeypatch.setattr(pool, "_generate_with", fake_generate_with)
+    monkeypatch.setattr(pool, "status", fake_status)
+
+    async def go():
+        first = await pool.generate("Format: portrait 4:5")
+        second = await pool.generate("Format: portrait 4:5")
+        state = (await get_store().get_setting("gemini_status_CF"))["state"]
+        await get_store().set_setting("gemini_status_CF", None)
+        await get_store().set_setting("gemini_status_B", None)
+        return first, second, state
+    first, second, state = run(go())
+    assert first == (b"picture from CF", "CF")
+    assert second == (b"picture from B", "B") and used == ["CF", "CF", "B"]
+    assert state == "limited"
+    assert imagegen.picture_size("Format: landscape 3:2") == (1536, 1024)
+
+
 def test_failed_review_email_keeps_the_post_for_the_dashboard(client, monkeypatch):
     """If the email can't be sent (e.g. relay link not set), the post still waits for approval on the dashboard."""
     async def broken_send(*a, **kw):
@@ -848,7 +882,8 @@ def test_text_is_never_cut_mid_thought():
 
 
 def test_three_cookies_are_tried_in_order_and_every_dead_one_is_emailed(monkeypatch):
-    """A fails -> B is tried; B fails -> C makes the picture. An alert goes out for A and for B."""
+    """Cloudflare's free allowance is used up -> A; A fails -> B; B fails -> C makes the picture.
+    An alert goes out for A and for B (a used-up allowance is not an alert)."""
     from app import imagegen
     from app.store import get_store
     from gemini_webapi.exceptions import AuthError
@@ -863,6 +898,8 @@ def test_three_cookies_are_tried_in_order_and_every_dead_one_is_emailed(monkeypa
 
         async def fake_generate(slot, prompt):
             tried.append(slot)
+            if slot == "CF":
+                raise imagegen.CloudflareLimited("daily free allowance used up")
             if slot in ("A", "B"):
                 raise AuthError(f"cookie {slot} expired")
             return b"picture"
@@ -880,11 +917,11 @@ def test_three_cookies_are_tried_in_order_and_every_dead_one_is_emailed(monkeypa
             await store.set_setting(f"gemini_status_{slot}", None)
         return result
 
-    assert imagegen.SLOTS == ("A", "B", "C")
+    assert imagegen.SLOTS == ("CF", "A", "B", "C")
     assert run(go()) == (b"picture", "C")
-    assert tried == ["A", "B", "C"]
+    assert tried == ["CF", "A", "B", "C"]
     assert [a[0] for a in alerts] == ["A", "B"]
-    assert alerts[1][1] == ["A: dead", "C: ok"]  # the email says which accounts still work
+    assert alerts[1][1] == ["CF: limited", "A: dead", "C: ok"]  # the email says which accounts still work
 
 
 def test_client_platforms_facebook_instagram_linkedin():

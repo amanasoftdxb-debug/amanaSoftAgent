@@ -19,7 +19,7 @@ from . import assistant, emailer, pipeline, publisher, scheduler, uploads
 from .brand import load_brand
 from .composer import LAYOUT_NAMES, TEMPLATES
 from .config import ROOT, get_settings
-from .imagegen import pool
+from .imagegen import SLOTS, pool
 from .industries import INDUSTRIES
 from .llm import LLMError
 from .security import check_password, check_review_token
@@ -189,7 +189,7 @@ async def health(request: Request):
         # /health?images=1: how each picture account is doing on this server (never the cookie values)
         try:
             info["images"] = {s: {k: (v[:300] if isinstance(v, str) else v) for k, v in (await pool.status(s)).items()
-                                  if k != "slot"} for s in ("A", "B", "C")}
+                                  if k != "slot"} for s in SLOTS}
         except Exception as e:
             info["images"] = {"error": f"{type(e).__name__}: {e}"[:200]}
     try:

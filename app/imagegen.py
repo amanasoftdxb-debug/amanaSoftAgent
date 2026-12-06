@@ -1,5 +1,6 @@
-"""Image generation through browser cookies, with three accounts (A, then B, then C).
+"""Image generation: Cloudflare Workers AI first ("CF"), then three cookie accounts (A, then B, then C).
 
+Cloudflare (FLUX.2 klein 9B) uses an API token and is free for about 7 pictures a day.
 Account A is Bing Image Creator when a Bing "_U" cookie is set (BING_HARDCODED_U / BING_U), otherwise Gemini.
 Accounts B and C are Gemini. When an account's cookie stops working it is marked dead, the next account is
 used, and an alert email (to ALERT_EMAIL_TO) explains how to put a fresh cookie in app/config.py.
@@ -18,7 +19,10 @@ from pathlib import Path
 
 import httpx
 
-from .config import BING_HARDCODED_U, GEMINI_FULL_COOKIES, GEMINI_HARDCODED, get_settings
+import base64
+
+from .config import (BING_HARDCODED_U, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, GEMINI_FULL_COOKIES,
+                     GEMINI_HARDCODED, get_settings)
 
 os.environ.setdefault("GEMINI_COOKIE_PATH", str(get_settings().data_dir / "gemini_cookies"))
 
@@ -33,7 +37,7 @@ from . import emailer  # noqa: E402
 from .store import get_store  # noqa: E402
 
 log = logging.getLogger("gemini")
-SLOTS = ("A", "B", "C")
+SLOTS = ("CF", "A", "B", "C")  # CF = Cloudflare, tried first
 
 
 class ImageGenError(RuntimeError):
@@ -64,6 +68,73 @@ def parse_cookie_line(line: str) -> dict[str, str]:
 def gemini_cookie_line(slot: str) -> dict[str, str]:
     """All the browser cookies given for a Gemini account (empty when only the two main ones were given)."""
     return parse_cookie_line(GEMINI_FULL_COOKIES.get(slot) or getattr(get_settings(), f"gemini_{slot.lower()}_cookies", ""))
+
+
+def cloudflare_creds() -> tuple[str, str]:
+    s = get_settings()
+    return ((CLOUDFLARE_ACCOUNT_ID or s.cloudflare_account_id or "").strip(),
+            (CLOUDFLARE_API_TOKEN or s.cloudflare_api_token or "").strip())
+
+
+def is_cloudflare(slot: str) -> bool:
+    return slot == "CF"
+
+
+def picture_size(prompt: str) -> tuple[int, int]:
+    """Width and height for the shape the prompt asks for (the designer crops the rest)."""
+    p = prompt.lower()
+    for shape, size in (("portrait 1:2", (768, 1536)), ("portrait 4:5", (1024, 1280)),
+                        ("landscape 3:2", (1536, 1024)), ("landscape 4:3", (1280, 960))):
+        if shape in p:
+            return size
+    return 1024, 1024
+
+
+class CloudflareLimited(ImageGenError):
+    """The free daily Cloudflare allowance is used up (it resets at midnight UTC)."""
+
+
+class CloudflareClient:
+    """Cloudflare Workers AI text-to-image (default FLUX.2 klein 9B), with an API token."""
+
+    API = "https://api.cloudflare.com/client/v4"
+
+    def __init__(self, account: str, token: str, model: str):
+        self.account, self.model = account, model
+        self.http = httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"}, timeout=180)
+
+    async def close(self):
+        await self.http.aclose()
+
+    async def check(self):
+        r = await self.http.get(f"{self.API}/user/tokens/verify")
+        if r.status_code != 200 or (r.json().get("result") or {}).get("status") != "active":
+            raise AuthError(f"Cloudflare token not accepted (HTTP {r.status_code})")
+
+    @staticmethod
+    def _problem(r: httpx.Response, data: dict) -> Exception:
+        errors = data.get("errors") or []
+        text = "; ".join(f"{e.get('code')}: {e.get('message')}" for e in errors) or r.text[:300]
+        low = text.lower()
+        if r.status_code in (401, 403) or any(e.get("code") in (10000, 9109) for e in errors):
+            return AuthError(f"Cloudflare token not accepted ({text})")
+        if r.status_code == 429 or "neurons" in low or "allocation" in low or "4006" in low:
+            return CloudflareLimited(f"Cloudflare daily free allowance used up ({text})")
+        return ImageGenError(f"Cloudflare did not make the picture (HTTP {r.status_code}: {text})")
+
+    async def generate(self, prompt: str) -> bytes:
+        width, height = picture_size(prompt)
+        url = f"{self.API}/accounts/{self.account}/ai/run/{self.model}"
+        r = await self.http.post(url, json={"prompt": prompt[:2048], "width": width, "height": height})
+        data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        if not data.get("success") and "multipart" in str(data).lower():  # some image models only take form data
+            r = await self.http.post(url, files={"prompt": (None, prompt[:2048]), "width": (None, str(width)),
+                                                 "height": (None, str(height))})
+            data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        image = (data.get("result") or {}).get("image") if data.get("success") else None
+        if not image:
+            raise self._problem(r, data)
+        return base64.b64decode(image)
 
 
 def bing_cookie() -> str:
@@ -154,7 +225,7 @@ class BingClient:
 class GeminiPool:
     def __init__(self):
         self.lock = asyncio.Lock()
-        self.clients: dict[str, GeminiClient | BingClient] = {}
+        self.clients: dict[str, GeminiClient | BingClient | CloudflareClient] = {}
 
     # ----- cookies and status (kept in the store so they survive restarts) -----
 
@@ -164,6 +235,9 @@ class GeminiPool:
         The app saves Gemini's refreshed copy of the cookie (so restarts keep working). A cookie you put in
         .env (or Render's Environment tab) wins whenever it is new: a different login, or the same login with a
         fresh __Secure-1PSIDTS that you pasted. Otherwise the newest refreshed copy is used."""
+        if is_cloudflare(slot):
+            account, token = cloudflare_creds()
+            return (token if account else ""), ""
         if is_bing(slot):
             return bing_cookie(), ""
         s = get_settings()
@@ -234,12 +308,21 @@ class GeminiPool:
             except Exception:
                 pass
 
-    async def _client(self, slot: str) -> GeminiClient | BingClient:
+    async def _client(self, slot: str) -> GeminiClient | BingClient | CloudflareClient:
         if slot in self.clients:
             return self.clients[slot]
         psid, psidts = await self.cookies(slot)
         if not psid:
             raise AuthError(f"No cookie saved for account {slot}")
+        if is_cloudflare(slot):
+            cf = CloudflareClient(cloudflare_creds()[0], psid, get_settings().cloudflare_image_model)
+            try:
+                await cf.check()
+            except BaseException:
+                await cf.close()
+                raise
+            self.clients[slot] = cf
+            return cf
         if is_bing(slot):
             bing = BingClient(psid, proxy=get_settings().gemini_proxy or None)
             try:
@@ -291,7 +374,7 @@ class GeminiPool:
 
     async def _generate_with(self, slot: str, prompt: str) -> bytes:
         client = await self._client(slot)
-        if isinstance(client, BingClient):
+        if isinstance(client, (BingClient, CloudflareClient)):
             return await client.generate(prompt)
         chat = client.start_chat(model=get_settings().gemini_model or None)
         out = await chat.send_message(prompt)
@@ -310,7 +393,7 @@ class GeminiPool:
         return data
 
     async def generate(self, prompt: str, only_slot: str | None = None) -> tuple[bytes, str]:
-        """Returns (image bytes, slot used). Tries account A, then B, then C (or only `only_slot`)."""
+        """Returns (image bytes, slot used). Tries Cloudflare, then A, B, C (or only `only_slot`)."""
         errors = []
         async with self.lock:
             for slot in ([only_slot] if only_slot else SLOTS):
@@ -329,7 +412,7 @@ class GeminiPool:
                     await self._drop_client(slot)
                     await self._set_status(slot, "dead", str(e))
                     errors.append(f"{slot}: cookie expired ({e})")
-                except (UsageLimitExceededError, TemporarilyBlockedError) as e:
+                except (UsageLimitExceededError, TemporarilyBlockedError, CloudflareLimited) as e:
                     await self._set_status(slot, "limited", str(e))
                     errors.append(f"{slot}: usage limit ({e})")
                 except Exception as e:
@@ -338,8 +421,8 @@ class GeminiPool:
                     errors.append(f"{slot}: {type(e).__name__}: {e}")
                     log.exception("Gemini account %s failed", slot)
         if not errors:
-            raise ImageGenError("No Gemini cookies set. Put them in GEMINI_A_1PSID / GEMINI_A_1PSIDTS (.env or Render Environment).")
-        raise ImageGenError("All Gemini accounts failed. " + " | ".join(errors))
+            raise ImageGenError("No picture account set: add the Cloudflare token or cookies in app/config.py.")
+        raise ImageGenError("All picture accounts failed. " + " | ".join(errors))
 
     async def describe(self, prompt: str, pictures: list[bytes]) -> tuple[str, str]:
         """Backup for looking at the client's own pictures: Gemini reads them and answers in text.
@@ -355,8 +438,8 @@ class GeminiPool:
         try:
             async with self.lock:
                 for slot in SLOTS:
-                    if is_bing(slot) or (await self.status(slot))["state"] in ("missing", "dead"):
-                        continue  # Bing only makes pictures; it can't look at them
+                    if is_cloudflare(slot) or is_bing(slot) or (await self.status(slot))["state"] in ("missing", "dead"):
+                        continue  # Cloudflare and Bing only make pictures; they can't look at them
                     try:
                         client = await self._client(slot)
                         out = await client.generate_content(prompt, files=[str(p) for p in paths], temporary=True)

@@ -258,9 +258,22 @@ async def send_alert(key: str, subject: str, heading: str, lines: list[str], thr
 
 
 async def alert_cookie_dead(slot: str, error: str, others: list[str] | None = None):
-    from .imagegen import is_bing
+    from .imagegen import is_bing, is_cloudflare
     others_line = ("The other accounts now: " + (", ".join(others) if others else "none set")
-                   + " (ok = working; posts keep using the next working account: A, then B, then C).")
+                   + " (ok = working; posts keep using the next working one: Cloudflare, then A, B, C).")
+    if is_cloudflare(slot):
+        await send_alert(
+            f"cookie_{slot}", "⚠️ Cloudflare picture token stopped working",
+            "The Cloudflare token for pictures needs replacing",
+            [
+                f"Reason: {error}",
+                others_line,
+                "To fix: dash.cloudflare.com → Workers AI → Use REST API → Create a Workers AI API Token.",
+                "Put the new token in CLOUDFLARE_API_TOKEN in app/config.py, then push to GitHub.",
+            ],
+            extra_to=[COOKIE_ALERT_EMAIL],
+        )
+        return
     if is_bing(slot):
         await send_alert(
             f"cookie_{slot}", f"⚠️ Bing cookie (account {slot}) stopped working",

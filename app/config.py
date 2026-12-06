@@ -7,6 +7,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# First picture maker: Cloudflare Workers AI (FLUX.2 klein 9B). Free for about 7 pictures a day (10,000 "neurons"),
+# then the cookie accounts below take over until midnight UTC. Works from Render, where Google and Bing refuse
+# the server's location. These win over CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN from .env or Render.
+CLOUDFLARE_ACCOUNT_ID = "f1cc09e2e32d688d1f248ac305421937"
+CLOUDFLARE_API_TOKEN = "cfut_VR0TAScVtnjyXRfkrwFavdNoRY41IabdzThW9BrE48c45f9a"
+
 # Account A makes pictures with Bing Image Creator (bing.com/images/create), logged in with Bing's "_U" cookie.
 # It wins over BING_U from .env or Render. Replace it here when Microsoft logs the account out.
 BING_HARDCODED_U = ("11_EQ-Lj4qPk1G11Rm_EFWi-RVzVqq0dgYM57K_gxUXD1haAdvlffgXsHFEJ2VAqPcVf-V2mtPHpzadJSzaVkxsrRZ5ggbX_6VF6Wg0qub"
@@ -82,6 +88,9 @@ class Settings(BaseSettings):
     # (BING_HARDCODED_U above, or BING_U here), otherwise Gemini. B and C are Gemini.
     # Cookies written in app/config.py (above) win over these environment values.
     bing_u: str = ""
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: str = ""
+    cloudflare_image_model: str = "@cf/black-forest-labs/flux-2-klein-9b"
     gemini_a_1psid: str = ""
     gemini_a_1psidts: str = ""
     gemini_b_1psid: str = ""
