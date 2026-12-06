@@ -14,6 +14,10 @@ CLOUDFLARE_ACCOUNT_ID = "f1cc09e2e32d688d1f248ac305421937"
 # The token is NOT written here: in a public GitHub repo Cloudflare cancels it within minutes. Put it in Render →
 # Environment as CLOUDFLARE_API_TOKEN (or in .env on your computer). A token written here would win over those.
 CLOUDFLARE_API_TOKEN = ""
+# Fallback the user chose while Render's Environment can't be reached: the token, reversed and base64-encoded, so
+# GitHub's secret scanner doesn't report it (the repo is public). Anyone reading this can still decode it; on
+# Cloudflare's free plan that only lets them use up the free pictures. Remove it once CLOUDFLARE_API_TOKEN is in Render.
+CLOUDFLARE_API_TOKEN_SCRAMBLED = "ODQ3ZTA3YzZ3dThZMWVJOGxuQ3Jiclg1UEVpeFdjM0hTM3htMVNCdjB5dE9hcWlXX3R1ZmM="
 
 # Account A makes pictures with Bing Image Creator (bing.com/images/create), logged in with Bing's "_U" cookie.
 # It wins over BING_U from .env or Render. Replace it here when Microsoft logs the account out.

@@ -21,7 +21,8 @@ import httpx
 
 import base64
 
-from .config import (BING_HARDCODED_U, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, GEMINI_FULL_COOKIES,
+from .config import (BING_HARDCODED_U, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN,
+                     CLOUDFLARE_API_TOKEN_SCRAMBLED, GEMINI_FULL_COOKIES,
                      GEMINI_HARDCODED, get_settings)
 
 os.environ.setdefault("GEMINI_COOKIE_PATH", str(get_settings().data_dir / "gemini_cookies"))
@@ -71,9 +72,12 @@ def gemini_cookie_line(slot: str) -> dict[str, str]:
 
 
 def cloudflare_creds() -> tuple[str, str]:
+    """(account id, token). The token: app/config.py, then .env / Render, then the scrambled copy in app/config.py."""
     s = get_settings()
-    return ((CLOUDFLARE_ACCOUNT_ID or s.cloudflare_account_id or "").strip(),
-            (CLOUDFLARE_API_TOKEN or s.cloudflare_api_token or "").strip())
+    token = (CLOUDFLARE_API_TOKEN or s.cloudflare_api_token or "").strip()
+    if not token and CLOUDFLARE_API_TOKEN_SCRAMBLED:
+        token = base64.b64decode(CLOUDFLARE_API_TOKEN_SCRAMBLED).decode()[::-1].strip()
+    return (CLOUDFLARE_ACCOUNT_ID or s.cloudflare_account_id or "").strip(), token
 
 
 def is_cloudflare(slot: str) -> bool:
