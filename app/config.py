@@ -9,9 +9,11 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # First picture maker: Cloudflare Workers AI (FLUX.2 klein 9B). Free for about 7 pictures a day (10,000 "neurons"),
 # then the cookie accounts below take over until midnight UTC. Works from Render, where Google and Bing refuse
-# the server's location. These win over CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN from .env or Render.
+# the server's location. The account ID below wins over CLOUDFLARE_ACCOUNT_ID from .env or Render.
 CLOUDFLARE_ACCOUNT_ID = "f1cc09e2e32d688d1f248ac305421937"
-CLOUDFLARE_API_TOKEN = "cfut_VR0TAScVtnjyXRfkrwFavdNoRY41IabdzThW9BrE48c45f9a"
+# The token is NOT written here: in a public GitHub repo Cloudflare cancels it within minutes. Put it in Render →
+# Environment as CLOUDFLARE_API_TOKEN (or in .env on your computer). A token written here would win over those.
+CLOUDFLARE_API_TOKEN = ""
 
 # Account A makes pictures with Bing Image Creator (bing.com/images/create), logged in with Bing's "_U" cookie.
 # It wins over BING_U from .env or Render. Replace it here when Microsoft logs the account out.
